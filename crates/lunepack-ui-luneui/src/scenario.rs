@@ -211,6 +211,34 @@ pub fn install_running(os: Os, proceed_ms: u64) -> Vec<Timed> {
     s
 }
 
+/// A setup's install with its two counted passes: the copy out of the bundle (`Install`, finished
+/// at 1.2 s after `proceed_ms`), then the writing of the files (`Stage`, 40.9 of 61 MB at 1.8 s).
+/// The bar fills half for the copy and the rest for the files, and never goes back.
+pub fn install_two_passes(os: Os, proceed_ms: u64) -> Vec<Timed> {
+    let mut s = install_welcome(os, APP_NAME, true);
+    s.push(at(proceed_ms, Step::Choose(ChoiceValue::Proceed)));
+    s.push(at(
+        proceed_ms + 10,
+        Step::Engine(EngineMsg::Cancellable(true)),
+    ));
+    for (ms, phase, done) in [
+        (300, Phase::Install, 20_000_000),
+        (1_200, Phase::Install, TOTAL_BYTES),
+        (1_500, Phase::Stage, 0),
+        (1_800, Phase::Stage, 40_900_000),
+    ] {
+        s.push(at(
+            proceed_ms + ms,
+            Step::Engine(EngineMsg::Progress {
+                phase,
+                done,
+                total: TOTAL_BYTES,
+            }),
+        ));
+    }
+    s
+}
+
 /// A finished install at `done_ms`: all steps done, the outcome and the done prompt.
 pub fn install_done(os: Os, proceed_ms: u64, done_ms: u64) -> Vec<Timed> {
     let mut s = install_running(os, proceed_ms);

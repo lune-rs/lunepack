@@ -1,6 +1,8 @@
 //! The words on the screens. The UI owns them and maps them from closed codes (the engine sends
 //! none), with wording per OS where the OS names things differently (M6 step 8).
 
+use lunepack_core::progress::Phase;
+
 /// The OS the screens run on, which picks the wording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
@@ -225,6 +227,26 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
+/// What a counted install pass is doing, in the words before its bytes: the download from a feed,
+/// the copy out of the setup's bundle, and the writing of the files.
+pub fn phase_label(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Download => "Downloading",
+        Phase::Install => "Unpacking",
+        _ => "Installing files",
+    }
+}
+
+/// "Downloading \u{b7} 38 of 61 MB": the pass, then its own bytes (they restart with each pass,
+/// while the bar and its percent run on).
+pub fn progress_caption(phase: Phase, done: u64, total: u64) -> String {
+    format!(
+        "{} \u{b7} {}",
+        phase_label(phase),
+        progress_text(done, total)
+    )
+}
+
 /// "38 of 61 MB": `done` of `total` in the unit of `total`.
 pub fn progress_text(done: u64, total: u64) -> String {
     let (div, unit) = if total >= 1_000_000_000 {
@@ -371,6 +393,22 @@ pub fn and_more(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_is_named_before_its_own_bytes() {
+        assert_eq!(
+            progress_caption(Phase::Download, 12_000_000, 40_000_000),
+            "Downloading \u{b7} 12 of 40 MB"
+        );
+        assert_eq!(
+            progress_caption(Phase::Install, 12_000_000, 40_000_000),
+            "Unpacking \u{b7} 12 of 40 MB"
+        );
+        assert_eq!(
+            progress_caption(Phase::Stage, 40_900_000, 61_000_000),
+            "Installing files \u{b7} 41 of 61 MB"
+        );
+    }
 
     #[test]
     fn exit_28_tells_the_user_to_move_the_app() {

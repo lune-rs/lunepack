@@ -26,7 +26,7 @@ use lunepack_ui_luneui::lune_ui::ui::{FrameConfig, Ui, UiStore};
 use lunepack_ui_luneui::lune_ui::window::glass_attributes;
 use lunepack_ui_luneui::render::block_on;
 use lunepack_ui_luneui::winit::application::ApplicationHandler;
-use lunepack_ui_luneui::winit::dpi::LogicalSize;
+use lunepack_ui_luneui::winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use lunepack_ui_luneui::winit::event::{ElementState, MouseButton, WindowEvent};
 use lunepack_ui_luneui::winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use lunepack_ui_luneui::winit::window::{Window, WindowButtons, WindowId};
@@ -35,6 +35,7 @@ use lunepack_ui_luneui::{
 };
 
 use crate::channel::{Exit, UserEvent};
+use crate::place;
 
 /// Gaussian sigma and saturation of the backdrop blur, and the noise on glass: the toolkit
 /// gallery's own values.
@@ -209,6 +210,15 @@ impl App {
         let Some(shown) = &mut self.shown else { return };
         let m = self.model.metrics();
         let size = LogicalSize::new(f64::from(m.w), f64::from(m.h));
+        // The decorations' share of the outer size, measured before the resize (it does not
+        // depend on the inner size): the outer size after the resize is only known once the OS
+        // has applied it, which may be later than `set_visible`.
+        let outer_now = shown.window.outer_size();
+        let inner_now = shown.window.inner_size();
+        let delta = (
+            outer_now.width.saturating_sub(inner_now.width),
+            outer_now.height.saturating_sub(inner_now.height),
+        );
         let _ = shown.window.request_inner_size(size);
         shown.window.set_min_inner_size(Some(size));
         shown.window.set_max_inner_size(Some(size));
@@ -225,6 +235,23 @@ impl App {
                 buttons |= WindowButtons::MINIMIZE;
             }
             shown.window.set_enabled_buttons(buttons);
+        }
+        // Centre on the monitor the OS put the hidden window on (else the primary one; else leave
+        // the OS position), in physical pixels, so no DPI change follows. Wayland has no
+        // client-side position: the call is then a no-op and the compositor places the window.
+        if let Some(monitor) = shown
+            .window
+            .current_monitor()
+            .or_else(|| shown.window.primary_monitor())
+        {
+            let inner: PhysicalSize<u32> = size.to_physical(monitor.scale_factor());
+            let outer = (
+                inner.width.saturating_add(delta.0),
+                inner.height.saturating_add(delta.1),
+            );
+            let (at, extent) = (monitor.position(), monitor.size());
+            let (x, y) = place::centred((at.x, at.y), (extent.width, extent.height), outer);
+            shown.window.set_outer_position(PhysicalPosition::new(x, y));
         }
         shown.window.set_visible(true);
         shown.window.focus_window();

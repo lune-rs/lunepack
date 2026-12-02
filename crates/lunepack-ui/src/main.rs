@@ -20,6 +20,7 @@
 
 mod app;
 mod channel;
+mod place;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};

@@ -161,6 +161,34 @@ fn a_publisher_only_appears_when_the_package_names_one() {
     assert!(!with.nodes.is_empty());
 }
 
+/// The progress bar's value (0..100) at `until_ms`. (The caption under it is drawn text with no
+/// node of its own; `strings` and the model's tests cover its words and phase.)
+fn bar_value(script: &[Timed], until_ms: u64) -> f64 {
+    let (_, _, tree, _) = run(script, until_ms, MotionTier::Full);
+    let bar = find(&tree, Role::Progress, "Installation progress").expect("a progress node");
+    let Some(Value::Number { value, .. }) = &bar.value else {
+        panic!("no value: {:?}", bar.value)
+    };
+    *value
+}
+
+#[test]
+fn a_two_pass_install_is_one_bar_that_only_moves_forward() {
+    let script = scenario::install_two_passes(Os::Windows, 1000);
+    let mut last = 0.0;
+    // Frame by frame through the copy and the staging.
+    for ms in (2000..=3600).step_by(100) {
+        let v = bar_value(&script, ms);
+        assert!(v >= last - 1e-6, "{ms} ms: {v} < {last}");
+        last = v;
+        if ms == 2400 {
+            assert!((v - 50.0).abs() < 1.5, "the copy fills half: {v}");
+        }
+    }
+    // 50 % plus 40.9 of 61 MB of the other half, settled.
+    assert!((last - 83.5).abs() < 1.5, "{last}");
+}
+
 #[test]
 fn the_installing_screen_has_a_named_progress_bar_with_a_value() {
     let (_, _, tree, _) = run(
