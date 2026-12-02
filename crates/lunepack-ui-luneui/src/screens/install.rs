@@ -229,12 +229,12 @@ fn installing(ui: &mut Ui<'_>, d: &Draw<'_>) -> Out {
         sheen,
     );
     let cap = look::caption();
-    if let Some((done, total)) = v.caption {
+    if let Some((phase, done, total)) = v.caption {
         widgets::text(
             ui,
             CONTENT_X,
             94.0,
-            &strings::progress_text(done, total),
+            &strings::progress_caption(phase, done, total),
             cap,
             None,
         );

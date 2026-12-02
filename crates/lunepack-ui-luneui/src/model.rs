@@ -86,7 +86,7 @@ pub(crate) struct View {
     pub screen: Screen,
     pub bar: f32,
     pub steps: u16,
-    pub caption: Option<(u64, u64)>,
+    pub caption: Option<(Phase, u64, u64)>,
     pub fail_code: Option<u32>,
     pub outcome: Option<Outcome>,
     pub known: bool,
@@ -94,6 +94,20 @@ pub(crate) struct View {
     pub all_users: bool,
     pub prompt: Option<(u32, lunepack_core::ui::PromptKind)>,
     pub cancellable: bool,
+}
+
+/// The share of the install bar the first counted pass (the download from a feed, or the copy out
+/// of the setup's bundle) fills; writing the files fills the rest (the plan's D6).
+const FIRST_PASS_SHARE: f32 = 0.5;
+
+/// Where a counted phase's segment of the bar ends. A phase that is the only counted one (the
+/// update's apply, the uninstall) fills the whole bar; so does the install's staging, from
+/// wherever the bar is.
+fn segment_end(flow: Option<Flow>, phase: Phase) -> f32 {
+    match (flow, phase) {
+        (Some(Flow::Install), Phase::Download | Phase::Install) => FIRST_PASS_SHARE,
+        _ => 1.0,
+    }
 }
 
 fn bit(item: StepItem) -> u16 {
@@ -175,8 +189,14 @@ pub struct UiModel {
     pub(crate) admin_command: Option<String>,
     pub(crate) icon: Option<ImageData>,
     steps: u16,
-    caption: Option<(u64, u64)>,
+    caption: Option<(Phase, u64, u64)>,
     frac: f32,
+    /// The counted phase of the current segment of the bar, where the bar was when the segment
+    /// began and the last `done` of that phase: a phase change or a `done` that went back down
+    /// starts a new segment from where the bar is, so the bar only moves forward.
+    seg_phase: Option<Phase>,
+    seg_start: f32,
+    seg_done: u64,
     known: bool,
     bar_from: f32,
     bar_to: f32,
@@ -215,6 +235,9 @@ impl UiModel {
             steps: 0,
             caption: None,
             frac: 0.0,
+            seg_phase: None,
+            seg_start: 0.0,
+            seg_done: 0,
             known: false,
             bar_from: 0.0,
             bar_to: 0.0,
@@ -347,8 +370,19 @@ impl UiModel {
                     None => false,
                 };
                 if counts && *total > 0 {
-                    self.caption = Some((*done, *total));
-                    self.frac = (*done as f64 / *total as f64).clamp(0.0, 1.0) as f32;
+                    let restart = self.seg_phase != Some(*phase) || *done < self.seg_done;
+                    if restart {
+                        self.seg_start = self.frac;
+                        self.seg_phase = Some(*phase);
+                    }
+                    self.seg_done = *done;
+                    let span = f64::from(
+                        (segment_end(self.state.flow(), *phase) - self.seg_start).max(0.0),
+                    );
+                    let part = (*done as f64 / *total as f64).clamp(0.0, 1.0);
+                    let target = (f64::from(self.seg_start) + span * part) as f32;
+                    self.frac = self.frac.max(target).min(1.0);
+                    self.caption = Some((*phase, *done, *total));
                     self.known = true;
                 }
             }
@@ -356,8 +390,8 @@ impl UiModel {
                 self.steps |= bit(*item);
                 if *item == StepItem::Stage {
                     self.frac = 1.0;
-                    if let Some((_, total)) = self.caption {
-                        self.caption = Some((total, total));
+                    if let Some((phase, _, total)) = self.caption {
+                        self.caption = Some((phase, total, total));
                     }
                 }
             }
@@ -386,6 +420,9 @@ impl UiModel {
             self.steps = 0;
             self.caption = None;
             self.frac = 0.0;
+            self.seg_phase = None;
+            self.seg_start = 0.0;
+            self.seg_done = 0;
             self.known = false;
         }
         self.sync(&before, t);
@@ -521,5 +558,229 @@ impl UiModel {
             None => vec![UiMsg::Cancel],
         };
         candidates.into_iter().find(|m| self.state.accepts(m))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario;
+    use lunepack_core::ui::{ChoiceValue, PromptKind};
+
+    const T: Duration = Duration::from_secs(1000);
+
+    /// A model that has run the install welcome and the user's Install.
+    fn installing() -> UiModel {
+        let mut m = UiModel::new(Env {
+            os: Os::Windows,
+            material: crate::Material::Opaque,
+        });
+        m.apply(&scenario::install_hello(Os::Windows, "App", false), T)
+            .unwrap();
+        m.apply(
+            &EngineMsg::Prompt {
+                id: 1,
+                kind: PromptKind::Welcome,
+            },
+            T,
+        )
+        .unwrap();
+        m.sent(
+            &UiMsg::Choice {
+                id: 1,
+                value: ChoiceValue::Proceed,
+            },
+            T,
+        )
+        .unwrap();
+        m
+    }
+
+    fn progress(m: &mut UiModel, phase: Phase, done: u64, total: u64) -> f32 {
+        m.apply(&EngineMsg::Progress { phase, done, total }, T)
+            .unwrap();
+        m.bar_target()
+    }
+
+    /// Every frame of `seq` in order; the bar's target after each, which must never go down.
+    fn run(m: &mut UiModel, seq: &[(Phase, u64, u64)]) -> Vec<f32> {
+        let mut seen = vec![m.bar_target()];
+        for &(phase, done, total) in seq {
+            let v = progress(m, phase, done, total);
+            assert!(
+                v >= *seen.last().unwrap(),
+                "{phase:?} {done}/{total}: {v} < {seen:?}"
+            );
+            seen.push(v);
+        }
+        seen
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.005
+    }
+
+    #[test]
+    fn a_setup_copy_then_stage_is_one_forward_bar() {
+        let mut m = installing();
+        let mut seq: Vec<_> = (0..=10).map(|i| (Phase::Install, i * 10, 100)).collect();
+        seq.extend((0..=10).map(|i| (Phase::Stage, i * 7, 70)));
+        let seen = run(&mut m, &seq);
+        assert!(
+            near(seen[11], 0.5),
+            "the copy ends at the first share: {}",
+            seen[11]
+        );
+        assert!(near(*seen.last().unwrap(), 1.0), "{seen:?}");
+    }
+
+    #[test]
+    fn a_feed_download_then_stage_with_retries_never_goes_back() {
+        let mut m = installing();
+        let seq = [
+            (Phase::Download, 0, 40),
+            (Phase::Download, 40, 40),
+            (Phase::Stage, 10, 61),
+            (Phase::Stage, 30, 61),
+            // a fetch retry inside stage: a band-1 phase after Stage started
+            (Phase::Download, 5, 40),
+            (Phase::Download, 40, 40),
+            // the stage restarts (its own retry)
+            (Phase::Stage, 0, 61),
+            (Phase::Stage, 61, 61),
+            // done above total is clamped; a zero total is ignored
+            (Phase::Stage, 99, 61),
+            (Phase::Stage, 5, 0),
+        ];
+        let seen = run(&mut m, &seq);
+        assert!(near(seen[2], 0.5), "{seen:?}");
+        assert!(near(*seen.last().unwrap(), 1.0), "{seen:?}");
+        assert!(seen.iter().all(|v| *v <= 1.0), "{seen:?}");
+    }
+
+    #[test]
+    fn a_second_install_pass_holds_the_bar() {
+        // The per-machine relay copies, then the child copies again.
+        let mut m = installing();
+        let seen = run(
+            &mut m,
+            &[
+                (Phase::Install, 0, 10),
+                (Phase::Install, 10, 10),
+                (Phase::Install, 0, 10),
+                (Phase::Install, 3, 10),
+                (Phase::Install, 10, 10),
+            ],
+        );
+        assert!(near(*seen.last().unwrap(), 0.5), "{seen:?}");
+    }
+
+    #[test]
+    fn the_caption_names_the_pass_whose_bytes_it_shows() {
+        let mut m = installing();
+        progress(&mut m, Phase::Download, 12, 40);
+        assert_eq!(m.caption, Some((Phase::Download, 12, 40)));
+        progress(&mut m, Phase::Stage, 3, 61);
+        assert_eq!(m.caption, Some((Phase::Stage, 3, 61)));
+        m.apply(
+            &EngineMsg::Step {
+                item: StepItem::Stage,
+            },
+            T,
+        )
+        .unwrap();
+        assert_eq!(m.caption, Some((Phase::Stage, 61, 61)));
+    }
+
+    #[test]
+    fn stage_alone_runs_from_zero_to_full() {
+        let mut m = installing();
+        assert!(near(progress(&mut m, Phase::Stage, 0, 100), 0.0));
+        assert!(near(progress(&mut m, Phase::Stage, 67, 100), 0.67));
+        assert!(near(progress(&mut m, Phase::Stage, 100, 100), 1.0));
+    }
+
+    #[test]
+    fn the_stage_step_fills_the_bar_and_a_later_pass_cannot_lower_it() {
+        let mut m = installing();
+        progress(&mut m, Phase::Download, 40, 40);
+        m.apply(
+            &EngineMsg::Step {
+                item: StepItem::Stage,
+            },
+            T,
+        )
+        .unwrap();
+        assert!(near(m.bar_target(), 1.0));
+        // Counted progress stopped with the step.
+        progress(&mut m, Phase::Download, 1, 40);
+        assert!(near(m.bar_target(), 1.0));
+    }
+
+    #[test]
+    fn a_failed_outcome_holds_the_bar_and_retry_resets_it() {
+        let mut m = installing();
+        progress(&mut m, Phase::Install, 10, 10);
+        progress(&mut m, Phase::Stage, 30, 100);
+        let held = m.bar_target();
+        assert!(held > 0.5, "{held}");
+        m.apply(&EngineMsg::Outcome(Outcome::Failed { code: 9 }), T)
+            .unwrap();
+        m.apply(
+            &EngineMsg::Prompt {
+                id: 2,
+                kind: PromptKind::Failed,
+            },
+            T,
+        )
+        .unwrap();
+        m.sent(
+            &UiMsg::Choice {
+                id: 2,
+                value: ChoiceValue::Retry,
+            },
+            T,
+        )
+        .unwrap();
+        assert!(near(m.bar_target(), 0.0));
+        assert!(m.caption.is_none() && !m.known);
+        // The new attempt starts a fresh first segment.
+        assert!(near(progress(&mut m, Phase::Install, 10, 10), 0.5));
+    }
+
+    /// Replays a scenario's engine messages and answers on a fresh model.
+    fn replay(script: &[crate::render::Timed]) -> UiModel {
+        use crate::render::Step;
+        let mut m = UiModel::new(Env {
+            os: Os::Windows,
+            material: crate::Material::Opaque,
+        });
+        for item in script {
+            match &item.step {
+                Step::Engine(msg) => m.apply(msg, T).unwrap(),
+                Step::Choose(value) => {
+                    let (id, _) = m.state().open_prompt().unwrap();
+                    m.sent(&UiMsg::Choice { id, value: *value }, T).unwrap();
+                }
+                _ => {}
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn the_update_and_the_uninstall_fill_their_whole_bar() {
+        for (mut m, phase) in [
+            (replay(&scenario::update_waiting()), Phase::Apply),
+            (
+                replay(&scenario::uninstall_removing(Os::Windows, 1000)),
+                Phase::Uninstall,
+            ),
+        ] {
+            assert!(near(progress(&mut m, phase, 74, 100), 0.74));
+            // A restart continues from the bar, never below it.
+            assert!(progress(&mut m, phase, 10, 100) >= 0.74);
+            assert!(near(progress(&mut m, phase, 100, 100), 1.0));
+        }
     }
 }
