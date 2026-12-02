@@ -809,7 +809,7 @@ but empty or `0`, on Linux when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, 
 test (a window server is assumed), the update window is the helper app's `lunepack-ui` (below), and the
 installer's window is the installer app's own main executable, which starts the runtime (`--ui-stdio`).
 
-The window opens centred on its monitor, and the compositor places it on Wayland, which gives a client no way to choose a position (`docs/DECISIONS.md`, UIW-D1 to UIW-D5).
+The window opens centred on its monitor, and the compositor places it on Wayland, which gives a client no way to choose a position.
 
 `install` asks before it installs, and `uninstall` before it removes: cancelling there, or the window
 being lost there (it exits, crashes, stops answering or breaks the protocol), ends the mode with
