@@ -10,6 +10,11 @@ rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lune-rs/lunepack"
 
+# The shipped binaries: whole-program optimisation, for size and speed. Release links are slower for it.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unsafe_op_in_unsafe_fn = "deny"
